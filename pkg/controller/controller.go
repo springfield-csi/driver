@@ -28,6 +28,7 @@ import (
 	"github.com/springfield-csi/driver/pkg/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 	"k8s.io/klog/v2"
 )
 
@@ -37,7 +38,7 @@ const (
 	maxNameLength       = 20
 
 	// Volume group names for different storage types
-	lvmVolumeGroup = "csi-vg-lvm"
+	lvmVolumeGroup  = "csi-vg-lvm"
 	stratisPoolName = "csi-pool-stratis"
 )
 
@@ -68,15 +69,15 @@ type VolumeInfo struct {
 // Service implements the CSI Controller service
 type Service struct {
 	csi.UnimplementedControllerServer
-	nodeID       string
-	lvmMgr       *storage.LVMManager
-	mdMgr        *storage.MDManager
-	btrfsMgr     *storage.BTRFSManager
-	stratisMgr   *storage.StratisManager
-	volumes      map[string]*VolumeInfo
-	volumesMu    sync.RWMutex
+	nodeID        string
+	lvmMgr        *storage.LVMManager
+	mdMgr         *storage.MDManager
+	btrfsMgr      *storage.BTRFSManager
+	stratisMgr    *storage.StratisManager
+	volumes       map[string]*VolumeInfo
+	volumesMu     sync.RWMutex
 	vgInitialized map[string]bool // Track initialized volume groups
-	vgMu         sync.Mutex
+	vgMu          sync.Mutex
 }
 
 // New creates a new Controller service
@@ -121,10 +122,20 @@ func (s *Service) removeVolume(volumeID string) {
 	delete(s.volumes, volumeID)
 }
 
-// shortenName truncates long volume names to avoid issues with LVM and MD
+// shortenName shortens a volume name for use as an LVM logical volume name.
+// Dash-separated segments are dropped from the front until the remainder
+// fits within maxNameLength, so whole UUID segments are preserved
+// (pvc-d5343444-7614-48bf-bd01-1d12d1313396 -> bd01-1d12d1313396). A name
+// with no separators longer than the limit keeps its last maxNameLength
+// characters.
 func shortenName(name string) string {
 	if len(name) <= maxNameLength {
 		return name
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] == '-' && len(name)-i-1 <= maxNameLength {
+			return name[i+1:]
+		}
 	}
 	return name[len(name)-maxNameLength:]
 }
@@ -550,7 +561,7 @@ func (s *Service) GetCapacity(ctx context.Context, req *csi.GetCapacityRequest) 
 
 	return &csi.GetCapacityResponse{
 		AvailableCapacity: free,
-		MaximumVolumeSize: &csi.CapacityRange{RequiredBytes: total},
+		MaximumVolumeSize: wrapperspb.Int64(total),
 	}, nil
 }
 

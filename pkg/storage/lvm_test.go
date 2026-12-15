@@ -13,14 +13,14 @@ import (
 
 func TestCreateLogicalVolume(t *testing.T) {
 	tests := []struct {
-		name      string
-		vgName    string
-		lvName    string
-		size      string
-		mockResp  testutil.Response
-		wantPath  string
-		wantErr   bool
-		wantArgs  []string
+		name     string
+		vgName   string
+		lvName   string
+		size     string
+		mockResp testutil.Response
+		wantPath string
+		wantErr  bool
+		wantArgs []string
 	}{
 		{
 			name:   "successful creation",
@@ -377,6 +377,6 @@ func TestGetVolumeGroupSize(t *testing.T) {
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && (s == substr || len(s) > len(substr) &&
 		(s[:len(substr)] == substr || s[len(s)-len(substr):] == substr ||
-		 len(s) > len(substr) && s[1:len(s)-1] != s &&
-		 (s[0:len(substr)] == substr || s[len(s)-len(substr):] == substr)))
+			len(s) > len(substr) && s[1:len(s)-1] != s &&
+				(s[0:len(substr)] == substr || s[len(s)-len(substr):] == substr)))
 }

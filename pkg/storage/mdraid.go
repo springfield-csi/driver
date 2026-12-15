@@ -27,11 +27,11 @@ import (
 
 // MDManager handles MD RAID operations
 type MDManager struct {
-	executor *Executor
+	executor Executor
 }
 
 // NewMDManager creates a new MD RAID manager
-func NewMDManager(executor *Executor) *MDManager {
+func NewMDManager(executor Executor) *MDManager {
 	return &MDManager{
 		executor: executor,
 	}

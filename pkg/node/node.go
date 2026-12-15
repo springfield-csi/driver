@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -34,7 +35,7 @@ import (
 // Service implements the CSI Node service
 type Service struct {
 	csi.UnimplementedNodeServer
-	nodeID string
+	nodeID  string
 	mounter mount.Interface
 }
 
@@ -359,10 +360,8 @@ func (s *Service) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolume
 
 // getFsStats returns filesystem statistics for a given path
 func getFsStats(path string) (available, capacity, used, inodesFree, inodes, inodesUsed int64, err error) {
-	// Use k8s.io/mount-utils for consistent stats gathering
-	statfs := &mount.Statfs{}
+	// Validate the path is a mount point before gathering stats
 	mounter := mount.New("")
-
 	info, err := mounter.GetMountRefs(path)
 	if err != nil {
 		return 0, 0, 0, 0, 0, 0, fmt.Errorf("failed to get mount refs: %w", err)
@@ -372,17 +371,17 @@ func getFsStats(path string) (available, capacity, used, inodesFree, inodes, ino
 		return 0, 0, 0, 0, 0, 0, fmt.Errorf("no mount information found for %s", path)
 	}
 
-	// Get actual filesystem stats using syscall
-	stats, err := statfs.StatFS(path)
-	if err != nil {
+	// Get filesystem stats via syscall
+	var stats syscall.Statfs_t
+	if err := syscall.Statfs(path, &stats); err != nil {
 		return 0, 0, 0, 0, 0, 0, fmt.Errorf("failed to stat filesystem: %w", err)
 	}
 
-	available = stats.Available
-	capacity = stats.Capacity
+	available = int64(stats.Bavail) * int64(stats.Bsize)
+	capacity = int64(stats.Blocks) * int64(stats.Bsize)
 	used = capacity - available
-	inodesFree = stats.InodesFree
-	inodes = stats.Inodes
+	inodes = int64(stats.Files)
+	inodesFree = int64(stats.Ffree)
 	inodesUsed = inodes - inodesFree
 
 	return available, capacity, used, inodesFree, inodes, inodesUsed, nil

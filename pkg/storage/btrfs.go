@@ -28,12 +28,12 @@ import (
 
 // BTRFSManager handles BTRFS operations
 type BTRFSManager struct {
-	executor *Executor
+	executor Executor
 	baseDir  string // Base directory for BTRFS filesystems
 }
 
 // NewBTRFSManager creates a new BTRFS manager
-func NewBTRFSManager(executor *Executor) *BTRFSManager {
+func NewBTRFSManager(executor Executor) *BTRFSManager {
 	return &BTRFSManager{
 		executor: executor,
 		baseDir:  "/var/lib/springfield-csi/btrfs",

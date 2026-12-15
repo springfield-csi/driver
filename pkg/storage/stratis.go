@@ -27,11 +27,11 @@ import (
 
 // StratisManager handles Stratis operations
 type StratisManager struct {
-	executor *Executor
+	executor Executor
 }
 
 // NewStratisManager creates a new Stratis manager
-func NewStratisManager(executor *Executor) *StratisManager {
+func NewStratisManager(executor Executor) *StratisManager {
 	return &StratisManager{
 		executor: executor,
 	}

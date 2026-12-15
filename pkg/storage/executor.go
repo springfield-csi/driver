@@ -28,8 +28,20 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// Executor runs commands on the host using nsenter
-type Executor struct {
+// Executor is the interface storage managers use to run host commands.
+// The mock in pkg/storage/testutil implements it, so managers can be unit
+// tested without touching real devices.
+type Executor interface {
+	// Run executes a command and returns stdout.
+	Run(name string, args ...string) (string, error)
+	// RunWithStderr executes a command and returns both stdout and stderr.
+	RunWithStderr(name string, args ...string) (string, string, error)
+	// CommandExists reports whether a command is available.
+	CommandExists(name string) bool
+}
+
+// NsenterExecutor runs commands on the host using nsenter
+type NsenterExecutor struct {
 	nsenterPath  string
 	hostProcPath string
 	useNsenter   bool
@@ -37,7 +49,7 @@ type Executor struct {
 
 // NewExecutor creates a new command executor
 // If running in a container, set useNsenter=true and ensure /host/proc is mounted
-func NewExecutor() *Executor {
+func NewExecutor() Executor {
 	// Auto-detect if we should use nsenter
 	useNsenter := false
 	if _, err := os.Stat("/host/proc/1/ns/mnt"); err == nil {
@@ -47,7 +59,7 @@ func NewExecutor() *Executor {
 		klog.V(4).Info("Running on host, direct execution")
 	}
 
-	return &Executor{
+	return &NsenterExecutor{
 		nsenterPath:  "/usr/bin/nsenter",
 		hostProcPath: "/host/proc",
 		useNsenter:   useNsenter,
@@ -55,8 +67,8 @@ func NewExecutor() *Executor {
 }
 
 // NewExecutorWithNsenter creates an executor with explicit nsenter control
-func NewExecutorWithNsenter(useNsenter bool) *Executor {
-	return &Executor{
+func NewExecutorWithNsenter(useNsenter bool) Executor {
+	return &NsenterExecutor{
 		nsenterPath:  "/usr/bin/nsenter",
 		hostProcPath: "/host/proc",
 		useNsenter:   useNsenter,
@@ -64,7 +76,7 @@ func NewExecutorWithNsenter(useNsenter bool) *Executor {
 }
 
 // Run executes a command and returns stdout
-func (e *Executor) Run(name string, args ...string) (string, error) {
+func (e *NsenterExecutor) Run(name string, args ...string) (string, error) {
 	var cmd *exec.Cmd
 
 	if e.useNsenter {
@@ -96,7 +108,7 @@ func (e *Executor) Run(name string, args ...string) (string, error) {
 }
 
 // RunWithStderr executes a command and returns both stdout and stderr
-func (e *Executor) RunWithStderr(name string, args ...string) (string, string, error) {
+func (e *NsenterExecutor) RunWithStderr(name string, args ...string) (string, string, error) {
 	var cmd *exec.Cmd
 
 	if e.useNsenter {
@@ -121,7 +133,7 @@ func (e *Executor) RunWithStderr(name string, args ...string) (string, string, e
 }
 
 // CommandExists checks if a command is available
-func (e *Executor) CommandExists(name string) bool {
+func (e *NsenterExecutor) CommandExists(name string) bool {
 	_, err := e.Run("which", name)
 	return err == nil
 }

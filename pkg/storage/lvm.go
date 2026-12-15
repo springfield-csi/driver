@@ -6,9 +6,7 @@
 package storage
 
 import (
-	"bytes"
 	"fmt"
-	"os/exec"
 	"strings"
 
 	"k8s.io/klog/v2"
@@ -16,50 +14,41 @@ import (
 
 // LVMManager handles LVM operations by executing commands on the host
 type LVMManager struct {
-	nsenterPath string
-	useNsenter  bool
+	executor Executor
 }
 
 // NewLVMManager creates a new LVM manager
-func NewLVMManager(useNsenter bool) *LVMManager {
+func NewLVMManager(executor Executor) *LVMManager {
 	return &LVMManager{
-		nsenterPath: "/usr/bin/nsenter",
-		useNsenter:  useNsenter,
+		executor: executor,
 	}
 }
 
-// execCommand runs a command, optionally using nsenter to run in host namespaces
+// execCommand runs a command via the manager's executor, which handles
+// nsenter transparently when running in a container
 func (m *LVMManager) execCommand(name string, args ...string) (string, error) {
-	var cmd *exec.Cmd
-
-	if m.useNsenter {
-		// Run command in host's mount, IPC, and network namespaces
-		// This allows the container to manipulate host storage
-		nsenterArgs := []string{
-			"--mount=/host/proc/1/ns/mnt",
-			"--ipc=/host/proc/1/ns/ipc",
-			"--net=/host/proc/1/ns/net",
-			"--", // End of nsenter args
-			name,
-		}
-		nsenterArgs = append(nsenterArgs, args...)
-		cmd = exec.Command(m.nsenterPath, nsenterArgs...)
-	} else {
-		cmd = exec.Command(name, args...)
-	}
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
 	klog.V(4).Infof("Executing: %s %v", name, args)
+	return m.executor.Run(name, args...)
+}
 
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("command failed: %s, stderr: %s, error: %w",
-			name, stderr.String(), err)
+// VolumeGroupExists reports whether a volume group exists on the host
+func (m *LVMManager) VolumeGroupExists(vgName string) (bool, error) {
+	output, err := m.execCommand("vgs",
+		"--noheadings",
+		"-o", "vg_name",
+		vgName,
+	)
+	if err != nil {
+		// lvm tools exit with status 5 when the requested object does not
+		// exist; the wrapped error carries the exit status and stderr.
+		msg := err.Error()
+		if strings.Contains(msg, "exit status 5") || strings.Contains(msg, "not found") {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to check VG existence: %w", err)
 	}
 
-	return stdout.String(), nil
+	return strings.Contains(output, vgName), nil
 }
 
 // CreateVolumeGroup creates an LVM volume group
@@ -173,7 +162,10 @@ func (m *LVMManager) VolumeExists(vgName, lvName string) (bool, error) {
 	lvPath := fmt.Sprintf("%s/%s", vgName, lvName)
 	_, err := m.execCommand("lvs", lvPath)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		// lvm tools exit with status 5 when the requested object does not
+		// exist; the wrapped error carries the exit status and stderr.
+		msg := err.Error()
+		if strings.Contains(msg, "exit status 5") || strings.Contains(msg, "not found") {
 			return false, nil
 		}
 		return false, err
