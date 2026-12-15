@@ -51,16 +51,12 @@ cd tests && ./lvm_test.sh
    harness installs `lvm2` and `thin-provisioning-tools` inside each node
    container if they are missing, and creates all LVM state there too.
 
-3. **The driver's current device-path handling is broken and must be fixed
-   before the e2e flow works.** `NodeStageVolume` rewrites `/dev/...` to
-   `/hostdev/...` (`pkg/node/node.go`) and mounts that path inside the
-   driver pod — but the node pod actually mounts the node container's
-   `/dev` at `/host/dev` (`node-daemonset.yaml`), so `/hostdev` does not
-   exist in the pod and staging fails for *any* device. The harness does
-   not work around this; it gives the driver a single consistent
-   node-container-local `/dev` vocabulary so the rewrite can simply be
-   deleted in the driver rewrite. Until then, the harness can be set up
-   and torn down, but the LVM e2e flow will fail at NodeStageVolume.
+3. **Device paths resolve through the pod's `/host/dev` mount.**
+   `NodeStageVolume` receives a logical device path (`/dev/csi-vg-lvm/...`)
+   from the controller and resolves it to `/host/dev/...` before mounting,
+   because the node pod mounts the node container's `/dev` at `/host/dev`
+   (`node-daemonset.yaml`). The harness creates all devices inside the
+   node containers, so one consistent vocabulary works end to end.
 
 ## Layout
 

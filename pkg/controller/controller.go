@@ -34,7 +34,6 @@ import (
 
 const (
 	nodeNameTopologyKey = "hostname"
-	defaultVolumeSize   = "3GiB"
 	maxNameLength       = 20
 
 	// Volume group names for different storage types
@@ -319,8 +318,9 @@ func (s *Service) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest
 			return nil, status.Errorf(codes.Internal, "Failed to ensure VG: %v", err)
 		}
 
-		// Create logical volume
-		devicePath, err = s.lvmMgr.CreateLogicalVolume(lvmVolumeGroup, shortName, defaultVolumeSize)
+		// Create logical volume at the requested capacity (lvcreate rounds
+		// up to VG extent granularity)
+		devicePath, err = s.lvmMgr.CreateLogicalVolume(lvmVolumeGroup, shortName, fmt.Sprintf("%dB", size))
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "Failed to create LV: %v", err)
 		}
@@ -550,13 +550,11 @@ func (s *Service) ListVolumes(ctx context.Context, req *csi.ListVolumesRequest) 
 func (s *Service) GetCapacity(ctx context.Context, req *csi.GetCapacityRequest) (*csi.GetCapacityResponse, error) {
 	klog.V(4).Info("GetCapacity")
 
-	// Try to get actual capacity from LVM
+	// Report real free space from the volume group; there is deliberately
+	// no placeholder fallback - if the VG cannot be queried, say so.
 	total, free, err := s.lvmMgr.GetVolumeGroupSize(lvmVolumeGroup)
 	if err != nil {
-		klog.V(4).Infof("Could not get VG size: %v, returning default", err)
-		return &csi.GetCapacityResponse{
-			AvailableCapacity: 100 * 1024 * 1024 * 1024, // 100GB placeholder
-		}, nil
+		return nil, status.Errorf(codes.Internal, "failed to get capacity of volume group %s: %v", lvmVolumeGroup, err)
 	}
 
 	return &csi.GetCapacityResponse{

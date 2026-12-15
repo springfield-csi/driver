@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -71,8 +72,10 @@ func (s *Service) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeR
 		return nil, status.Error(codes.InvalidArgument, "Block path not found in publish context")
 	}
 
-	// Replace /dev with /hostdev for container environments
-	devPath := strings.Replace(blockPath, "/dev", "/hostdev", 1)
+	// Devices live in the node's /dev, which this pod mounts at /host/dev
+	// (see node-daemonset.yaml). Resolve the logical device path into the
+	// pod's mount namespace before mounting.
+	devPath := filepath.Join("/host/dev", strings.TrimPrefix(blockPath, "/dev"))
 	klog.V(4).Infof("Device path: %s -> %s", blockPath, devPath)
 
 	// Create staging directory if it doesn't exist

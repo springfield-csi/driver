@@ -1,1 +1,4 @@
+# Default values for the springfield-csi chart.
 
+# Driver image used by both the controller StatefulSet and the node DaemonSet.
+driverImage: ghcr.io/springfield-csi/driver:devel
