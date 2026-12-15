@@ -41,7 +41,11 @@ func (m *LVMManager) VolumeGroupExists(vgName string) (bool, error) {
 	if err != nil {
 		// lvm tools exit with status 5 when the requested object does not
 		// exist; the wrapped error carries the exit status and stderr.
+		// A missing lvm binary is a real error, not an absent VG.
 		msg := err.Error()
+		if strings.Contains(msg, "executable file not found") {
+			return false, err
+		}
 		if strings.Contains(msg, "exit status 5") || strings.Contains(msg, "not found") {
 			return false, nil
 		}
@@ -157,14 +161,111 @@ func (m *LVMManager) GetVolumeGroupSize(vgName string) (total, free int64, err e
 	return total, free, nil
 }
 
-// VolumeExists checks if a logical volume exists
+// GetLogicalVolumeSize returns the size of a logical volume in bytes
+func (m *LVMManager) GetLogicalVolumeSize(vgName, lvName string) (int64, error) {
+	output, err := m.execCommand("lvs",
+		"--noheadings",
+		"--units", "b",
+		"--nosuffix",
+		"-o", "lv_size",
+		fmt.Sprintf("%s/%s", vgName, lvName),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("failed to get LV size: %w", err)
+	}
+
+	var size int64
+	if _, err := fmt.Sscanf(strings.TrimSpace(output), "%d", &size); err != nil {
+		return 0, fmt.Errorf("unexpected lvs output %q: %w", output, err)
+	}
+	return size, nil
+}
+
+// LVInfo describes a logical volume
+type LVInfo struct {
+	Name string
+	Size int64
+	// Pool is true for thin pools and other pool devices, which are
+	// driver infrastructure rather than provisioned volumes
+	Pool bool
+}
+
+// ListLogicalVolumes lists the logical volumes in a volume group, in
+// report order. Pool devices are flagged so callers can skip them.
+func (m *LVMManager) ListLogicalVolumes(vgName string) ([]LVInfo, error) {
+	output, err := m.execCommand("lvs",
+		"--noheadings",
+		"--units", "b",
+		"--nosuffix",
+		"-o", "lv_name,lv_size,lv_attr",
+		vgName,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list LVs: %w", err)
+	}
+
+	var vols []LVInfo
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		var size int64
+		fmt.Sscanf(fields[1], "%d", &size)
+		attr := fields[2]
+		vols = append(vols, LVInfo{
+			Name: fields[0],
+			Size: size,
+			// lv_attr first byte 't' = thin pool (other pool types also
+			// carry the 't' state in newer lvm; this is a prototype filter)
+			Pool: strings.HasPrefix(attr, "t"),
+		})
+	}
+	return vols, nil
+}
+
+// DeviceIsAvailable reports whether a device is safe to use as a physical
+// volume: it must exist, and neither the device nor any partition of it may
+// be mounted. This is the guard that stops a mistyped storage class
+// parameter from destroying the root disk.
+func (m *LVMManager) DeviceIsAvailable(device string) (bool, error) {
+	// lsblk fails on nonexistent devices
+	if _, err := m.execCommand("lsblk", "-n", "-o", "NAME", device); err != nil {
+		return false, nil
+	}
+	// device must be a whole disk or loop device, not a partition of one
+	output, err := m.execCommand("lsblk", "-nrp", "-o", "TYPE", device)
+	if err != nil {
+		return false, fmt.Errorf("failed to inspect device %s: %w", device, err)
+	}
+	deviceType := strings.TrimSpace(strings.Split(output, "\n")[0])
+	if deviceType != "disk" && deviceType != "loop" {
+		return false, nil
+	}
+	// no mountpoint on the device or any of its children (covers the root
+	// disk, whose partitions are mounted)
+	output, err = m.execCommand("lsblk", "-nrp", "-o", "MOUNTPOINT", device)
+	if err != nil {
+		return false, fmt.Errorf("failed to check mountpoints of %s: %w", device, err)
+	}
+	for _, line := range strings.Split(output, "\n") {
+		if strings.TrimSpace(line) != "" {
+			return false, nil
+		}
+	}
+	return true, nil
+}
 func (m *LVMManager) VolumeExists(vgName, lvName string) (bool, error) {
 	lvPath := fmt.Sprintf("%s/%s", vgName, lvName)
 	_, err := m.execCommand("lvs", lvPath)
 	if err != nil {
 		// lvm tools exit with status 5 when the requested object does not
 		// exist; the wrapped error carries the exit status and stderr.
+		// A missing lvm binary is a real error, not an absent volume.
 		msg := err.Error()
+		if strings.Contains(msg, "executable file not found") {
+			return false, err
+		}
 		if strings.Contains(msg, "exit status 5") || strings.Contains(msg, "not found") {
 			return false, nil
 		}

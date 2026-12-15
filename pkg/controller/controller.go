@@ -171,6 +171,18 @@ func (s *Service) ensureVolumeGroup(vgName string, devices []string) error {
 	}
 
 	if !exists {
+		// Storage class parameters are free-form strings; validate every
+		// device before anything destructive (pvcreate) touches it.
+		for _, dev := range devices {
+			safe, err := s.lvmMgr.DeviceIsAvailable(dev)
+			if err != nil {
+				return fmt.Errorf("failed to inspect device %s: %w", dev, err)
+			}
+			if !safe {
+				return fmt.Errorf("device %s is missing or in use (mounted or not a whole disk); refusing to initialize it", dev)
+			}
+		}
+
 		klog.Infof("Creating volume group %s with devices %v", vgName, devices)
 		if err := s.lvmMgr.CreateVolumeGroup(vgName, devices); err != nil {
 			return fmt.Errorf("failed to create VG: %w", err)
@@ -206,29 +218,40 @@ func (s *Service) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest
 		return nil, status.Error(codes.InvalidArgument, "Volume name is required")
 	}
 
-	// Check if volume already exists
-	if vol := s.getVolume(req.GetName()); vol != nil {
+	// The CSI volume ID is the LVM logical volume name, so volume state is
+	// recoverable from LVM after a restart (LVM is the source of truth, the
+	// in-memory map is only a cache).
+	shortName := shortenName(req.GetName())
+
+	// Idempotency per the CSI spec: if the volume already exists and its
+	// size satisfies the requested capacity range, return it.
+	if exists, err := s.lvmMgr.VolumeExists(lvmVolumeGroup, shortName); err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to check for existing volume: %v", err)
+	} else if exists {
+		existingSize, err := s.lvmMgr.GetLogicalVolumeSize(lvmVolumeGroup, shortName)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "Failed to get size of existing volume: %v", err)
+		}
 		reqSize := req.GetCapacityRange().GetRequiredBytes()
 		limitSize := req.GetCapacityRange().GetLimitBytes()
-
-		if vol.CapacityBytes == reqSize || vol.CapacityBytes == limitSize {
-			klog.V(4).Infof("Volume %s already exists with matching capacity", req.GetName())
-			return &csi.CreateVolumeResponse{
-				Volume: &csi.Volume{
-					VolumeId:      vol.CSIVolumeID,
-					CapacityBytes: vol.CapacityBytes,
-					VolumeContext: map[string]string{
-						"csi_name":   vol.Name,
-						"fs_type":    vol.FSType,
-						"block_path": vol.BlockPath,
-					},
-					AccessibleTopology: []*csi.Topology{
-						{Segments: map[string]string{nodeNameTopologyKey: s.nodeID}},
-					},
-				},
-			}, nil
+		sizeFits := (reqSize <= existingSize) && (limitSize == 0 || existingSize <= limitSize)
+		if !sizeFits {
+			return nil, status.Error(codes.AlreadyExists, "Volume already exists with incompatible capacity")
 		}
-		return nil, status.Error(codes.AlreadyExists, "Volume already exists with different capacity")
+		klog.V(4).Infof("Volume %s already exists (LV %s, %d bytes)", req.GetName(), shortName, existingSize)
+		return &csi.CreateVolumeResponse{
+			Volume: &csi.Volume{
+				VolumeId:      shortName,
+				CapacityBytes: existingSize,
+				VolumeContext: map[string]string{
+					"csi_name":   req.GetName(),
+					"block_path": fmt.Sprintf("/dev/%s/%s", lvmVolumeGroup, shortName),
+				},
+				AccessibleTopology: []*csi.Topology{
+					{Segments: map[string]string{nodeNameTopologyKey: s.nodeID}},
+				},
+			},
+		}, nil
 	}
 
 	if len(req.GetVolumeCapabilities()) == 0 {
@@ -296,7 +319,6 @@ func (s *Service) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest
 	}
 
 	// Shorten name if necessary
-	shortName := shortenName(req.GetName())
 	klog.V(4).Infof("Creating volume: original=%s, short=%s, type=%s", req.GetName(), shortName, storageType)
 
 	// Create the volume based on storage type
@@ -304,7 +326,7 @@ func (s *Service) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest
 	var err error
 	volInfo := &VolumeInfo{
 		Name:          req.GetName(),
-		CSIVolumeID:   req.GetName(),
+		CSIVolumeID:   shortName,
 		CapacityBytes: size,
 		Disks:         disks,
 		StorageType:   storageType,
@@ -379,7 +401,7 @@ func (s *Service) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest
 
 	return &csi.CreateVolumeResponse{
 		Volume: &csi.Volume{
-			VolumeId:      req.GetName(),
+			VolumeId:      shortName,
 			CapacityBytes: size,
 			VolumeContext: map[string]string{
 				"csi_name":   req.GetName(),
@@ -401,42 +423,53 @@ func (s *Service) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest
 		return nil, status.Error(codes.InvalidArgument, "Volume ID is required")
 	}
 
-	vol := s.getVolume(req.GetVolumeId())
+	volumeID := req.GetVolumeId()
+
+	// Volume IDs are LVM logical volume names: LVM is the source of truth,
+	// so this works after a controller restart without any in-memory state.
+	exists, err := s.lvmMgr.VolumeExists(lvmVolumeGroup, volumeID)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to check volume existence: %v", err)
+	}
+	if exists {
+		if err := s.lvmMgr.DeleteLogicalVolume(lvmVolumeGroup, volumeID); err != nil {
+			return nil, status.Errorf(codes.Internal, "Failed to delete volume: %v", err)
+		}
+		s.removeVolume(volumeID)
+		klog.Infof("Deleted volume %s", volumeID)
+		return &csi.DeleteVolumeResponse{}, nil
+	}
+
+	// Not in LVM. Fall back to the in-memory cache for non-LVM backends
+	// (slated for removal); otherwise the volume is already gone, which the
+	// spec requires to be reported as success.
+	vol := s.getVolume(volumeID)
 	if vol == nil {
-		klog.V(4).Infof("Volume %s not found, already deleted", req.GetVolumeId())
+		klog.V(4).Infof("Volume %s not found, already deleted", volumeID)
 		return &csi.DeleteVolumeResponse{}, nil
 	}
 
 	shortName := shortenName(vol.Name)
-
-	// Delete based on storage type
-	var err error
+	var delErr error
 	switch vol.StorageType {
-	case StorageTypeLVM:
-		err = s.lvmMgr.DeleteLogicalVolume(vol.VolumeGroup, shortName)
-
 	case StorageTypeMD:
-		err = s.mdMgr.DeleteArray(shortName)
-
+		delErr = s.mdMgr.DeleteArray(shortName)
 	case StorageTypeBTRFS:
 		// For BTRFS, we just wipe the first device
 		if len(vol.Disks) > 0 {
-			err = s.btrfsMgr.DeleteFilesystem(vol.Disks[0])
+			delErr = s.btrfsMgr.DeleteFilesystem(vol.Disks[0])
 		}
-
 	case StorageTypeStratis:
-		err = s.stratisMgr.DeleteFilesystem(vol.PoolName, shortName)
-
+		delErr = s.stratisMgr.DeleteFilesystem(vol.PoolName, shortName)
 	default:
-		err = fmt.Errorf("unsupported storage type: %s", vol.StorageType)
+		delErr = fmt.Errorf("unsupported storage type: %s", vol.StorageType)
+	}
+	if delErr != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to delete volume: %v", delErr)
 	}
 
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to delete volume: %v", err)
-	}
-
-	s.removeVolume(req.GetVolumeId())
-	klog.Infof("Deleted volume %s", req.GetVolumeId())
+	s.removeVolume(volumeID)
+	klog.Infof("Deleted volume %s", volumeID)
 
 	return &csi.DeleteVolumeResponse{}, nil
 }
@@ -457,14 +490,27 @@ func (s *Service) ControllerPublishVolume(ctx context.Context, req *csi.Controll
 		return nil, status.Error(codes.InvalidArgument, "Volume capability is required")
 	}
 
-	vol := s.getVolume(req.GetVolumeId())
-	if vol == nil {
-		return nil, status.Error(codes.NotFound, "Volume not found")
+	volumeID := req.GetVolumeId()
+
+	// LVM is the source of truth; the device path is derived, not stored.
+	exists, err := s.lvmMgr.VolumeExists(lvmVolumeGroup, volumeID)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to check volume existence: %v", err)
+	}
+
+	blockPath := fmt.Sprintf("/dev/%s/%s", lvmVolumeGroup, volumeID)
+	if !exists {
+		// Fall back to the in-memory cache for non-LVM backends
+		vol := s.getVolume(volumeID)
+		if vol == nil {
+			return nil, status.Error(codes.NotFound, "Volume not found")
+		}
+		blockPath = vol.BlockPath
 	}
 
 	return &csi.ControllerPublishVolumeResponse{
 		PublishContext: map[string]string{
-			"block_path": vol.BlockPath,
+			"block_path": blockPath,
 		},
 	}, nil
 }
@@ -492,8 +538,10 @@ func (s *Service) ValidateVolumeCapabilities(ctx context.Context, req *csi.Valid
 		return nil, status.Error(codes.InvalidArgument, "At least one volume capability is required")
 	}
 
-	vol := s.getVolume(req.GetVolumeId())
-	if vol == nil {
+	// LVM is the source of truth for volume existence
+	if exists, err := s.lvmMgr.VolumeExists(lvmVolumeGroup, req.GetVolumeId()); err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to check volume existence: %v", err)
+	} else if !exists && s.getVolume(req.GetVolumeId()) == nil {
 		return nil, status.Error(codes.NotFound, "Volume not found")
 	}
 
@@ -528,15 +576,23 @@ func (s *Service) ValidateVolumeCapabilities(ctx context.Context, req *csi.Valid
 func (s *Service) ListVolumes(ctx context.Context, req *csi.ListVolumesRequest) (*csi.ListVolumesResponse, error) {
 	klog.V(4).Info("ListVolumes")
 
-	s.volumesMu.RLock()
-	defer s.volumesMu.RUnlock()
+	// LVM is the source of truth; the listing survives restarts.
+	lvs, err := s.lvmMgr.ListLogicalVolumes(lvmVolumeGroup)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to list volumes: %v", err)
+	}
 
 	var entries []*csi.ListVolumesResponse_Entry
-	for _, vol := range s.volumes {
+	for _, lv := range lvs {
+		if lv.Pool {
+			// thin pools and other LVM infrastructure are not provisioned
+			// volumes
+			continue
+		}
 		entries = append(entries, &csi.ListVolumesResponse_Entry{
 			Volume: &csi.Volume{
-				VolumeId:      vol.CSIVolumeID,
-				CapacityBytes: vol.CapacityBytes,
+				VolumeId:      lv.Name,
+				CapacityBytes: lv.Size,
 			},
 		})
 	}
@@ -567,17 +623,15 @@ func (s *Service) GetCapacity(ctx context.Context, req *csi.GetCapacityRequest) 
 func (s *Service) ControllerGetCapabilities(ctx context.Context, req *csi.ControllerGetCapabilitiesRequest) (*csi.ControllerGetCapabilitiesResponse, error) {
 	klog.V(4).Info("ControllerGetCapabilities")
 
+	// Advertise exactly what is implemented. Snapshots, clones,
+	// read-only publish, and expansion return codes.Unimplemented and are
+	// deliberately not advertised (the thin pool in the test harness exists
+	// so they can be added honestly later).
 	capabilities := []csi.ControllerServiceCapability_RPC_Type{
 		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME,
 		csi.ControllerServiceCapability_RPC_PUBLISH_UNPUBLISH_VOLUME,
 		csi.ControllerServiceCapability_RPC_LIST_VOLUMES,
 		csi.ControllerServiceCapability_RPC_GET_CAPACITY,
-		csi.ControllerServiceCapability_RPC_CREATE_DELETE_SNAPSHOT,
-		csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS,
-		csi.ControllerServiceCapability_RPC_CLONE_VOLUME,
-		csi.ControllerServiceCapability_RPC_PUBLISH_READONLY,
-		csi.ControllerServiceCapability_RPC_EXPAND_VOLUME,
-		csi.ControllerServiceCapability_RPC_VOLUME_CONDITION,
 		csi.ControllerServiceCapability_RPC_GET_VOLUME,
 	}
 
@@ -650,15 +704,24 @@ func (s *Service) ControllerGetVolume(ctx context.Context, req *csi.ControllerGe
 		return nil, status.Error(codes.InvalidArgument, "Volume ID is required")
 	}
 
-	vol := s.getVolume(req.GetVolumeId())
-	if vol == nil {
+	// LVM is the source of truth for volume existence and size
+	exists, err := s.lvmMgr.VolumeExists(lvmVolumeGroup, req.GetVolumeId())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to check volume existence: %v", err)
+	}
+	if !exists {
 		return nil, status.Error(codes.NotFound, "Volume not found")
+	}
+
+	size, err := s.lvmMgr.GetLogicalVolumeSize(lvmVolumeGroup, req.GetVolumeId())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Failed to get volume size: %v", err)
 	}
 
 	return &csi.ControllerGetVolumeResponse{
 		Volume: &csi.Volume{
-			VolumeId:      vol.CSIVolumeID,
-			CapacityBytes: vol.CapacityBytes,
+			VolumeId:      req.GetVolumeId(),
+			CapacityBytes: size,
 		},
 		Status: &csi.ControllerGetVolumeResponse_VolumeStatus{
 			VolumeCondition: &csi.VolumeCondition{

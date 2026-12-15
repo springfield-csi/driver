@@ -5,7 +5,9 @@ metadata:
 spec:
   attachRequired: true
   podInfoOnMount: true
-  fsGroupPolicy: File 
+  fsGroupPolicy: File
+  # Ephemeral is deliberately not listed: NodePublishVolume requires a
+  # staging path, which kubelet does not provide for inline ephemeral
+  # volumes. Advertise only what works.
   volumeLifecycleModes:
     - Persistent
-    - Ephemeral

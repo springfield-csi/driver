@@ -20,10 +20,12 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"k8s.io/klog/v2"
 )
@@ -75,12 +77,21 @@ func NewExecutorWithNsenter(useNsenter bool) Executor {
 	}
 }
 
-// Run executes a command and returns stdout
-func (e *NsenterExecutor) Run(name string, args ...string) (string, error) {
-	var cmd *exec.Cmd
+// commandTimeout bounds every executed command so a hung storage command
+// (e.g. a stuck pvcreate against a failing device) cannot block its gRPC
+// handler forever.
+const commandTimeout = 2 * time.Minute
+
+// newCommand builds an exec.Cmd for the given command, running it via
+// nsenter in the host's mount and IPC namespaces when the executor detects
+// a container environment. The command is killed if it exceeds
+// commandTimeout; the returned cancel function must be called when the
+// command completes.
+func (e *NsenterExecutor) newCommand(name string, args ...string) (*exec.Cmd, context.Context, context.CancelFunc) {
+	binary := name
+	var fullArgs []string
 
 	if e.useNsenter {
-		// Run in host namespaces
 		nsenterArgs := []string{
 			fmt.Sprintf("--mount=%s/1/ns/mnt", e.hostProcPath),
 			fmt.Sprintf("--ipc=%s/1/ns/ipc", e.hostProcPath),
@@ -88,18 +99,33 @@ func (e *NsenterExecutor) Run(name string, args ...string) (string, error) {
 			name,
 		}
 		nsenterArgs = append(nsenterArgs, args...)
-		cmd = exec.Command(e.nsenterPath, nsenterArgs...)
+		binary = e.nsenterPath
+		fullArgs = nsenterArgs
 		klog.V(5).Infof("Executing via nsenter: %s %v", name, args)
 	} else {
-		cmd = exec.Command(name, args...)
+		fullArgs = args
 		klog.V(5).Infof("Executing: %s %v", name, args)
 	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	cmd := exec.CommandContext(ctx, binary, fullArgs...)
+	return cmd, ctx, cancel
+}
+
+// Run executes a command and returns stdout
+func (e *NsenterExecutor) Run(name string, args ...string) (string, error) {
+	cmd, ctx, cancel := e.newCommand(name, args...)
+	defer cancel()
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("command '%s %s' timed out after %s: %w",
+				name, strings.Join(args, " "), commandTimeout, err)
+		}
 		return "", fmt.Errorf("command '%s %s' failed: %w (stderr: %s)",
 			name, strings.Join(args, " "), err, stderr.String())
 	}
@@ -109,20 +135,8 @@ func (e *NsenterExecutor) Run(name string, args ...string) (string, error) {
 
 // RunWithStderr executes a command and returns both stdout and stderr
 func (e *NsenterExecutor) RunWithStderr(name string, args ...string) (string, string, error) {
-	var cmd *exec.Cmd
-
-	if e.useNsenter {
-		nsenterArgs := []string{
-			fmt.Sprintf("--mount=%s/1/ns/mnt", e.hostProcPath),
-			fmt.Sprintf("--ipc=%s/1/ns/ipc", e.hostProcPath),
-			"--",
-			name,
-		}
-		nsenterArgs = append(nsenterArgs, args...)
-		cmd = exec.Command(e.nsenterPath, nsenterArgs...)
-	} else {
-		cmd = exec.Command(name, args...)
-	}
+	cmd, _, cancel := e.newCommand(name, args...)
+	defer cancel()
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

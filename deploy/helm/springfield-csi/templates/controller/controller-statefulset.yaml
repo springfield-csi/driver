@@ -56,38 +56,6 @@ subjects:
   namespace: springfield-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  labels:
-    app.kubernetes.io/name: springfield-csi
-    app.kubernetes.io/component: resizer-cluster-role
-  name: springfield-csi-resizer-cluster-role
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: external-resizer-runner
-subjects:
-- kind: ServiceAccount
-  name: springfield-csi-sa
-  namespace: springfield-system
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  labels:
-    app.kubernetes.io/name: springfield-csi
-    app.kubernetes.io/component: snapshotter-cluster-role
-  name: springfield-csi-snapshotter-cluster-role
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: external-snapshotter-runner
-subjects:
-- kind: ServiceAccount
-  name: springfield-csi-sa
-  namespace: springfield-system
----
-apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   labels:
@@ -128,37 +96,6 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: external-provisioner-cfg
-subjects:
-- kind: ServiceAccount
-  name: springfield-csi-sa
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  labels:
-    app.kubernetes.io/name: springfield-csi
-    app.kubernetes.io/component: resizer-role
-  name: springfield-csi-resizer-role
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: external-resizer-cfg
-subjects:
-- kind: ServiceAccount
-  name: springfield-csi-sa
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  labels:
-    app.kubernetes.io/name: springfield-csi
-    app.kubernetes.io/component: snapshotter-role
-
-  name: springfield-csi-snapshotter-role
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: external-snapshotter-leaderelection
 subjects:
 - kind: ServiceAccount
   name: springfield-csi-sa

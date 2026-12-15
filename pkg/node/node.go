@@ -262,10 +262,11 @@ func (s *Service) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublis
 func (s *Service) NodeGetCapabilities(ctx context.Context, req *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
 	klog.V(4).Info("NodeGetCapabilities")
 
+	// Advertise exactly what is implemented; expansion is not wired yet
+	// (no csi-resizer sidecar, NodeExpandVolume is a stub).
 	capabilities := []csi.NodeServiceCapability_RPC_Type{
 		csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME,
 		csi.NodeServiceCapability_RPC_GET_VOLUME_STATS,
-		csi.NodeServiceCapability_RPC_EXPAND_VOLUME,
 	}
 
 	var csiCaps []*csi.NodeServiceCapability

@@ -20,4 +20,3 @@ parameters:
   disks: "@LVM_DISKS@"
   blivettype: DEVICE_TYPE_LVM
 volumeBindingMode: WaitForFirstConsumer
-allowVolumeExpansion: true

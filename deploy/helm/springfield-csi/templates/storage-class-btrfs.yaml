@@ -15,4 +15,3 @@ parameters:
   disks: /dev/XXXX,/dev/XXXX
   blivettype: DEVICE_TYPE_BTRFS
 volumeBindingMode: WaitForFirstConsumer
-allowVolumeExpansion: true

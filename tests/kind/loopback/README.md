@@ -24,9 +24,11 @@ work yet.
 # 3. deploy the driver, then apply the generated storage class
 kubectl apply -f tests/kind/loopback/generated/storage-class-lvm.yaml
 
-# 4. run the LVM test (uses ../bin/kubectl — install tools with
-#    scripts/setup.sh, or substitute your own kubectl)
-cd tests && ./lvm_test.sh
+# 4. run the asserting e2e test (uses ../bin/kubectl — install tools with
+#    scripts/setup.sh, or substitute your own kubectl): binds a PVC, checks
+#    capacity, verifies data survives a driver restart, and checks the LV
+#    is removed on PVC deletion
+cd tests && ./e2e-lvm.sh
 
 # teardown (removes VG, PV, loop attach, and the sparse file)
 ./tests/kind/loopback/harness.sh teardown
@@ -105,6 +107,7 @@ snapshot/clone work can be tested without harness changes.
   topology work is done, pin test pods to the controller's node.
 - **Concurrent harness invocations are not supported.** Loop attachment is a
   check-then-act pair with no locking; run one `harness.sh` at a time.
-- **`allowVolumeExpansion: true` in the generated storage class is
-  forward-looking:** expansion requires the `csi-resizer` sidecar, which is
-  not deployed yet (see the audit notes in the repo docs).
+- **Expansion is not supported yet:** the driver does not advertise
+  `EXPAND_VOLUME` and the storage classes do not set
+  `allowVolumeExpansion`, because expansion requires the `csi-resizer`
+  sidecar and an honest `NodeExpandVolume` implementation (both pending).
