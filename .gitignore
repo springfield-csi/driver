@@ -24,6 +24,9 @@ vendor/
 # Build artifacts
 sidecars
 
+# Loopback test harness generated files
+tests/kind/loopback/generated/
+
 # Editor
 *~
 *.swp

@@ -1,0 +1,23 @@
+# Storage class for the loopback LVM test harness.
+# @LVM_DISKS@ is replaced by tests/kind/loopback/harness.sh setup with the
+# loop devices created inside the kind node containers.
+#
+# The harness pre-creates volume group "csi-vg-lvm" on every node, so the
+# driver's ensureVolumeGroup check (pkg/controller/controller.go,
+# lvmVolumeGroup constant) short-circuits and never consumes the disks list.
+# The list exists only to satisfy the driver's parameter validation. If the
+# fallback ever fires — CreateVolume calling pvcreate on these devices inside
+# a single node container — that is a misconfiguration: on a multi-node
+# cluster the controller would initialize every listed device from whichever
+# node its pod happens to run on.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: springfield-csi-lvm
+provisioner: springfield.csi.redhat.com
+parameters:
+  fstype: xfs
+  disks: "@LVM_DISKS@"
+  blivettype: DEVICE_TYPE_LVM
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true

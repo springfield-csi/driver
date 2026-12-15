@@ -23,6 +23,9 @@ build:
 .PHONY: test
 test:
 	@echo "Running tests..."
+	# harness logic tests first: they have no Go dependencies, and the Go
+	# packages do not currently compile (known issue, being fixed separately)
+	./tests/kind/loopback/test-harness-logic.sh
 	go test -v -race -cover ./pkg/...
 
 .PHONY: fmt
